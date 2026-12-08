@@ -216,9 +216,12 @@ const getOrderIndex = (evt, entries) => {
   const idx = list.findIndex(o=>o.name===(evt||{}).name&&o.gender===(evt||{}).gender);
   return idx>=0?idx:500;
 };
-const getSystemOrderEntries = (data) => {
+const getSystemOrderEntries = (data, trackType) => {
   const templates = (data||{}).eventOrderTemplates || [];
-  const def = templates.find(t=>t.isDefault) || templates[0];
+  let def = null;
+  if(trackType === 'Indoor') def = templates.find(t=>t.isDefaultIndoor) || null;
+  else if(trackType === 'Outdoor') def = templates.find(t=>t.isDefaultOutdoor) || null;
+  if(!def) def = templates.find(t=>t.isDefault) || templates[0];
   return def && Array.isArray(def.entries) && def.entries.length ? def.entries : DEFAULT_MEET_ORDER;
 };
 const getMeetOrderEntries = (data, meet) => {
@@ -227,7 +230,7 @@ const getMeetOrderEntries = (data, meet) => {
     const t = templates.find(t=>t.id===meet.eventOrderTemplateId);
     if(t && Array.isArray(t.entries) && t.entries.length) return t.entries;
   }
-  return getSystemOrderEntries(data);
+  return getSystemOrderEntries(data, meet && meet.trackType);
 };
 const getDefaultOrder = (evt, dataOrEntries, meet) => {
   // back-compat: getDefaultOrder(evt) and getDefaultOrder(evt, entries) both work
@@ -1918,7 +1921,7 @@ function MeetFormModal({ editId, initial, meetTypes, knownTags, knownVenues, kno
           <div><label style={{fontSize:12,color:C.textSecondary}}>Event Order</label>
             <select style={{...S.select,width:'100%'}} value={f.eventOrderTemplateId||''} onChange={e=>setF({...f,eventOrderTemplateId:e.target.value})}>
               <option value="">Use default template</option>
-              {eventOrderTemplates.map(t=><option key={t.id} value={t.id}>{t.name}{t.isDefault?' (default)':''}</option>)}
+              {eventOrderTemplates.map(t=>{const tags=[t.isDefault&&'default',t.isDefaultIndoor&&'Indoor default',t.isDefaultOutdoor&&'Outdoor default'].filter(Boolean).join(', ');return <option key={t.id} value={t.id}>{t.name}{tags?` (${tags})`:''}</option>;})}
             </select>
             <div style={{fontSize:10,color:C.textMuted,marginTop:3}}>Seeds the running order for this meet. You can still tweak per-meet with the Reorder button.</div>
           </div>
@@ -2384,8 +2387,20 @@ function MeetSubPage({ data, save, nav, meetId, events, getAthletePR, checkQuali
   };
   const addRoundCard = (eventId, round) => {
     const r = normalizeRound(round);
-    const exists = (meet.events||[]).some(me=>me.eventId===eventId && normalizeRound(me.round)===r);
-    if(exists) return;
+    const existing = (meet.events||[]).filter(me=>me.eventId===eventId);
+    const existingRounds = existing.map(me=>normalizeRound(me.round));
+    // If the event currently only has an Open placeholder, interpret picking a
+    // round as "this is the round" rather than "add another on top of Open".
+    // Picking Final → flip the Open card to Final (no duplicate).
+    // Picking anything else → flip the Open card to that round, plus stub a
+    // Final card so staged events (Prelim → Final) show both.
+    if(existing.length === 1 && existingRounds[0] === 'Open' && r !== 'Open') {
+      let updated = (meet.events||[]).map(me => (me.eventId===eventId && normalizeRound(me.round)==='Open') ? {...me, round:r} : me);
+      if(r !== 'Final') updated = [...updated, {eventId, round:'Final', entries:[]}];
+      save({...data, meets:data.meets.map(m=>m.id===meetId?{...m, events:updated}:m)});
+      return;
+    }
+    if(existingRounds.includes(r)) return;
     const updatedMeetEvents = [...(meet.events||[]), {eventId, round:r, entries:[]}];
     save({...data, meets:data.meets.map(m=>m.id===meetId?{...m, events:updatedMeetEvents}:m)});
   };
@@ -2857,7 +2872,7 @@ function MeetSubPage({ data, save, nav, meetId, events, getAthletePR, checkQuali
                   </select>
                 )}
                 {me.entries.length>0&&(()=>{const mx=getMaxForEvent(me.eventId);const over=mx>0&&me.entries.length>mx;return <span style={{fontSize:10,padding:'2px 8px',borderRadius:10,fontWeight:700,background:over?C.dangerMuted:C.surface2,color:over?C.danger:C.textSecondary,border:over?`1px solid ${C.danger}`:'none'}}>{me.entries.length}{mx>0?`/${mx}`:''}{over?' ⚠':''}</span>;})()}
-                {meetTab==='entries' && (()=>{const existingRounds=new Set(meetEvents.filter(x=>x.eventId===me.eventId).map(x=>normalizeRound(x.round)));const missing=ROUND_LABELS.filter(r=>!existingRounds.has(r));if(!missing.length) return null;return <select defaultValue="" onChange={e=>{if(e.target.value){addRoundCard(me.eventId, e.target.value);e.target.value='';}}} style={{fontSize:10,fontWeight:600,padding:'2px 4px',borderRadius:10,border:`1px dashed ${C.textMuted}`,background:'transparent',color:C.textSecondary,cursor:'pointer'}}><option value="">+ Round…</option>{missing.map(r=><option key={r} value={r}>{r}</option>)}</select>;})()}
+                {meetTab==='entries' && (()=>{const existingRounds=new Set(meetEvents.filter(x=>x.eventId===me.eventId).map(x=>normalizeRound(x.round)));const missing=ROUND_LABELS.filter(r=>!existingRounds.has(r));if(!missing.length) return null;return <select key={`${me.eventId}-${existingRounds.size}`} value="" onChange={e=>{if(e.target.value){addRoundCard(me.eventId, e.target.value);}}} style={{fontSize:10,fontWeight:600,padding:'2px 4px',borderRadius:10,border:`1px dashed ${C.textMuted}`,background:'transparent',color:C.textSecondary,cursor:'pointer'}}><option value="">+ Round…</option>{missing.map(r=><option key={r} value={r}>{r}</option>)}</select>;})()}
                 {meetTab==='entries' && (()=>{const r=normalizeRound(me.round);if(r==='Open')return null;return <button style={{background:'none',border:'none',color:C.danger,cursor:'pointer',fontSize:11,padding:'2px 6px'}} onClick={()=>removeRoundCard(me.eventId, me.round)} title={`Remove ${r} card for this event`}>✕ {r}</button>;})()}
               </div>
               <div style={{display:'flex',gap:6}}>
@@ -10224,6 +10239,10 @@ function SettingsPage({ data, save, team, updateTeam, user, signOut, nav }) {
         };
         const renameTemplate = (id, name) => saveTemplates(templates.map(t=>t.id===id?{...t,name}:t));
         const setDefaultTemplate = (id) => saveTemplates(templates.map(t=>({...t, isDefault:t.id===id})));
+        const setTrackDefault = (id, trackType) => {
+          const key = trackType === 'Indoor' ? 'isDefaultIndoor' : 'isDefaultOutdoor';
+          saveTemplates(templates.map(t=>({...t, [key]: t.id===id ? !t[key] : false})));
+        };
         const duplicateTemplate = (id) => {
           const src = templates.find(t=>t.id===id);
           if(!src) return;
@@ -10270,7 +10289,7 @@ function SettingsPage({ data, save, team, updateTeam, user, signOut, nav }) {
             <h2 style={{...S.h2,margin:0}}>Event Order Templates</h2>
             <button style={{...S.btn,...S.btnPrimary}} onClick={addTemplate}>+ New template</button>
           </div>
-          <p style={{fontSize:12,color:C.textMuted,marginBottom:12}}>Templates store an ordered list of <em>event name + gender</em>. Mark one as default — it seeds the order for every new meet. Templates are portable: if you ever delete and recreate an event, the order survives.</p>
+          <p style={{fontSize:12,color:C.textMuted,marginBottom:12}}>Templates store an ordered list of <em>event name + gender</em>. Mark a universal default, or tag a template as the Indoor / Outdoor default — new meets use the track-specific default when one exists, falling back to the universal one.</p>
           {templates.map(t=>(
             <div key={t.id} style={{...S.card,marginBottom:8,padding:'10px 12px'}}>
               <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
@@ -10279,6 +10298,8 @@ function SettingsPage({ data, save, team, updateTeam, user, signOut, nav }) {
                   ? <span style={{fontSize:10,fontWeight:700,padding:'3px 8px',borderRadius:8,background:C.successMuted,color:C.success,border:`1px solid ${C.success}`,textTransform:'uppercase',letterSpacing:'0.05em'}}>Default</span>
                   : <button style={{...S.btn,...S.btnSecondary,fontSize:11,padding:'4px 10px'}} onClick={()=>setDefaultTemplate(t.id)}>Set default</button>
                 }
+                <button style={{...S.btn,fontSize:11,padding:'4px 10px',background:t.isDefaultIndoor?C.accent:'transparent',color:t.isDefaultIndoor?'#fff':C.accent,border:`1px solid ${C.accent}`}} onClick={()=>setTrackDefault(t.id,'Indoor')} title="Default for Indoor meets">{t.isDefaultIndoor?'✓ Indoor default':'Set Indoor default'}</button>
+                <button style={{...S.btn,fontSize:11,padding:'4px 10px',background:t.isDefaultOutdoor?C.accent:'transparent',color:t.isDefaultOutdoor?'#fff':C.accent,border:`1px solid ${C.accent}`}} onClick={()=>setTrackDefault(t.id,'Outdoor')} title="Default for Outdoor meets">{t.isDefaultOutdoor?'✓ Outdoor default':'Set Outdoor default'}</button>
                 <span style={{fontSize:11,color:C.textMuted}}>{(t.entries||[]).length} entries</span>
                 <button style={{...S.btn,...S.btnPrimary,fontSize:11,padding:'4px 10px'}} onClick={()=>setEditTemplateId(t.id)}>{editTemplateId===t.id?'Editing…':'Edit order'}</button>
                 <button style={{...S.btn,...S.btnSecondary,fontSize:11,padding:'4px 10px'}} onClick={()=>duplicateTemplate(t.id)}>Duplicate</button>

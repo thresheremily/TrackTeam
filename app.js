@@ -216,9 +216,12 @@ const getOrderIndex = (evt, entries) => {
   const idx = list.findIndex(o=>o.name===(evt||{}).name&&o.gender===(evt||{}).gender);
   return idx>=0?idx:500;
 };
-const getSystemOrderEntries = (data) => {
+const getSystemOrderEntries = (data, trackType) => {
   const templates = (data||{}).eventOrderTemplates || [];
-  const def = templates.find(t=>t.isDefault) || templates[0];
+  let def = null;
+  if(trackType === 'Indoor') def = templates.find(t=>t.isDefaultIndoor) || null;
+  else if(trackType === 'Outdoor') def = templates.find(t=>t.isDefaultOutdoor) || null;
+  if(!def) def = templates.find(t=>t.isDefault) || templates[0];
   return def && Array.isArray(def.entries) && def.entries.length ? def.entries : DEFAULT_MEET_ORDER;
 };
 const getMeetOrderEntries = (data, meet) => {
@@ -227,7 +230,7 @@ const getMeetOrderEntries = (data, meet) => {
     const t = templates.find(t=>t.id===meet.eventOrderTemplateId);
     if(t && Array.isArray(t.entries) && t.entries.length) return t.entries;
   }
-  return getSystemOrderEntries(data);
+  return getSystemOrderEntries(data, meet && meet.trackType);
 };
 const getDefaultOrder = (evt, dataOrEntries, meet) => {
   // back-compat: getDefaultOrder(evt) and getDefaultOrder(evt, entries) both work
@@ -1877,21 +1880,28 @@ function AttendancePage({ data, save, nav, season, activeAthletes }) {
     </div>
   );
 }
-function MeetFormModal({ editId, initial, meetTypes, knownTags, eventOrderTemplates, onSave, onClose }) {
+function MeetFormModal({ editId, initial, meetTypes, knownTags, knownVenues, knownCities, eventOrderTemplates, onSave, onClose }) {
   const [f, setF] = useState({...initial});
+  const venueListId = 'meet-venue-list';
+  const cityListId = 'meet-city-list';
   return (
     <Modal open={true} onClose={onClose} width={500}>
       <h2 style={S.h2}>{editId?'Edit Meet':'New Meet'}</h2>
+      <datalist id={venueListId}>{(knownVenues||[]).map(v=><option key={v} value={v} />)}</datalist>
+      <datalist id={cityListId}>{(knownCities||[]).map(v=><option key={v} value={v} />)}</datalist>
       <div style={{display:'flex',flexDirection:'column',gap:10,marginTop:16}}>
         <input style={S.input} placeholder="Meet name (e.g. Suffern Invitational)" value={f.name} onChange={e=>setF({...f,name:e.target.value})} />
         <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}}>
           <div><label style={{fontSize:12,color:C.textSecondary}}>Start Date</label><input style={S.input} type="text" placeholder="YYYY-MM-DD" value={f.startDate} onChange={e=>setF({...f,startDate:e.target.value})} onFocus={e=>{try{e.target.type='date';}catch(ex){}}} onBlur={e=>{if(!e.target.value)e.target.type='text';}} /></div>
           <div><label style={{fontSize:12,color:C.textSecondary}}>End Date (optional)</label><input style={S.input} type="text" placeholder="YYYY-MM-DD" value={f.endDate} onChange={e=>setF({...f,endDate:e.target.value})} onFocus={e=>{try{e.target.type='date';}catch(ex){}}} onBlur={e=>{if(!e.target.value)e.target.type='text';}} /></div>
         </div>
-        <input style={S.input} placeholder="Venue (e.g. Lincoln HS Track)" value={f.venue} onChange={e=>setF({...f,venue:e.target.value})} />
-        <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}}>
-          <input style={S.input} placeholder="City" value={f.city} onChange={e=>setF({...f,city:e.target.value})} />
-          <input style={S.input} placeholder="State" value={f.state} onChange={e=>setF({...f,state:e.target.value})} />
+        <input style={S.input} list={venueListId} placeholder="Venue (start typing to reuse)" value={f.venue} onChange={e=>setF({...f,venue:e.target.value})} />
+        <div style={{display:'grid',gridTemplateColumns:'2fr 1fr',gap:8}}>
+          <input style={S.input} list={cityListId} placeholder="City" value={f.city} onChange={e=>setF({...f,city:e.target.value})} />
+          <select style={{...S.select,width:'100%'}} value={f.state||''} onChange={e=>setF({...f,state:e.target.value})}>
+            <option value="">State…</option>
+            {US_STATES.map(([abbr,name])=><option key={abbr} value={abbr}>{abbr} — {name}</option>)}
+          </select>
         </div>
         <div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:8}}>
           <div><label style={{fontSize:12,color:C.textSecondary}}>Track Type</label>
@@ -1911,7 +1921,7 @@ function MeetFormModal({ editId, initial, meetTypes, knownTags, eventOrderTempla
           <div><label style={{fontSize:12,color:C.textSecondary}}>Event Order</label>
             <select style={{...S.select,width:'100%'}} value={f.eventOrderTemplateId||''} onChange={e=>setF({...f,eventOrderTemplateId:e.target.value})}>
               <option value="">Use default template</option>
-              {eventOrderTemplates.map(t=><option key={t.id} value={t.id}>{t.name}{t.isDefault?' (default)':''}</option>)}
+              {eventOrderTemplates.map(t=>{const tags=[t.isDefault&&'default',t.isDefaultIndoor&&'Indoor default',t.isDefaultOutdoor&&'Outdoor default'].filter(Boolean).join(', ');return <option key={t.id} value={t.id}>{t.name}{tags?` (${tags})`:''}</option>;})}
             </select>
             <div style={{fontSize:10,color:C.textMuted,marginTop:3}}>Seeds the running order for this meet. You can still tweak per-meet with the Reorder button.</div>
           </div>
@@ -2102,12 +2112,20 @@ function MeetsPage({ data, save, nav, events, season }) {
         </table>
       </div>
       <div style={{fontSize:12,color:C.textMuted,marginTop:6}}>{filtered.length} meet{filtered.length!==1?'s':''}</div>
-      {showAdd && <MeetFormModal
+      {showAdd && (()=>{
+        const defaultTrack = (season && season.trackType) || 'Outdoor';
+        const stateByName = {}; US_STATES.forEach(([abbr,name])=>{ stateByName[name.toLowerCase()] = abbr; stateByName[abbr.toLowerCase()] = abbr; });
+        const normState = (s) => { if(!s) return ''; const t = String(s).trim(); if(!t) return ''; if(t.length===2 && t === t.toUpperCase()) return t; return stateByName[t.toLowerCase()] || t; };
+        const knownVenues = Array.from(new Set((data.meets||[]).map(m=>(m.venue||'').trim()).filter(Boolean))).sort((a,b)=>a.localeCompare(b));
+        const knownCities = Array.from(new Set((data.meets||[]).map(m=>(m.city||'').trim()).filter(Boolean))).sort((a,b)=>a.localeCompare(b));
+        return (<MeetFormModal
         key={openCount}
         editId={(editMeet||{}).id}
-        initial={editMeet ? {name:editMeet.name||'',startDate:(editMeet.startDate||editMeet.date||'').split('T')[0],endDate:(editMeet.endDate||'').split('T')[0],venue:editMeet.venue||'',city:editMeet.city||'',state:editMeet.state||'',trackType:editMeet.trackType||'Outdoor',timingSystem:editMeet.timingSystem||'FAT',meetTypeId:editMeet.meetTypeId||'',eventOrderTemplateId:editMeet.eventOrderTemplateId||'',maxEntriesPerEvent:editMeet.maxEntriesPerEvent||'',maxEventsPerAthlete:editMeet.maxEventsPerAthlete||'',notes:editMeet.notes||'',tags:Array.isArray(editMeet.tags)?editMeet.tags:[]} : {name:'',startDate:'',endDate:'',venue:'',city:'',state:'',trackType:'Outdoor',timingSystem:'FAT',meetTypeId:'',eventOrderTemplateId:'',maxEntriesPerEvent:'',maxEventsPerAthlete:'',notes:'',tags:[]}}
+        initial={editMeet ? {name:editMeet.name||'',startDate:(editMeet.startDate||editMeet.date||'').split('T')[0],endDate:(editMeet.endDate||'').split('T')[0],venue:editMeet.venue||'',city:editMeet.city||'',state:normState(editMeet.state),trackType:editMeet.trackType||defaultTrack,timingSystem:editMeet.timingSystem||'FAT',meetTypeId:editMeet.meetTypeId||'',eventOrderTemplateId:editMeet.eventOrderTemplateId||'',maxEntriesPerEvent:editMeet.maxEntriesPerEvent||'',maxEventsPerAthlete:editMeet.maxEventsPerAthlete||'',notes:editMeet.notes||'',tags:Array.isArray(editMeet.tags)?editMeet.tags:[]} : {name:'',startDate:'',endDate:'',venue:'',city:'',state:'',trackType:defaultTrack,timingSystem:'FAT',meetTypeId:'',eventOrderTemplateId:'',maxEntriesPerEvent:'',maxEventsPerAthlete:'',notes:'',tags:[]}}
         meetTypes={meetTypes}
         knownTags={collectKnownTags(data)}
+        knownVenues={knownVenues}
+        knownCities={knownCities}
         eventOrderTemplates={data.eventOrderTemplates||[]}
         onSave={(f)=>{
           if((editMeet||{}).id) { save({...data, meets:data.meets.map(m=>m.id===editMeet.id?{...m,...f}:m)}); }
@@ -2115,7 +2133,8 @@ function MeetsPage({ data, save, nav, events, season }) {
           setShowAdd(false); setEditMeet(null);
         }}
         onClose={()=>{setShowAdd(false);setEditMeet(null);}}
-      />}
+      />);
+      })()}
       <ImportModal open={showImport} onClose={()=>setShowImport(false)} type="meets" onImport={(rows)=>{
         const newMeets = rows.map(row => ({
           id:uid(), name:(row.name||'').trim(), startDate:(row.date||row.start_date||'').trim(), endDate:'',
@@ -2368,8 +2387,20 @@ function MeetSubPage({ data, save, nav, meetId, events, getAthletePR, checkQuali
   };
   const addRoundCard = (eventId, round) => {
     const r = normalizeRound(round);
-    const exists = (meet.events||[]).some(me=>me.eventId===eventId && normalizeRound(me.round)===r);
-    if(exists) return;
+    const existing = (meet.events||[]).filter(me=>me.eventId===eventId);
+    const existingRounds = existing.map(me=>normalizeRound(me.round));
+    // If the event currently only has an Open placeholder, interpret picking a
+    // round as "this is the round" rather than "add another on top of Open".
+    // Picking Final → flip the Open card to Final (no duplicate).
+    // Picking anything else → flip the Open card to that round, plus stub a
+    // Final card so staged events (Prelim → Final) show both.
+    if(existing.length === 1 && existingRounds[0] === 'Open' && r !== 'Open') {
+      let updated = (meet.events||[]).map(me => (me.eventId===eventId && normalizeRound(me.round)==='Open') ? {...me, round:r} : me);
+      if(r !== 'Final') updated = [...updated, {eventId, round:'Final', entries:[]}];
+      save({...data, meets:data.meets.map(m=>m.id===meetId?{...m, events:updated}:m)});
+      return;
+    }
+    if(existingRounds.includes(r)) return;
     const updatedMeetEvents = [...(meet.events||[]), {eventId, round:r, entries:[]}];
     save({...data, meets:data.meets.map(m=>m.id===meetId?{...m, events:updatedMeetEvents}:m)});
   };
@@ -2841,7 +2872,7 @@ function MeetSubPage({ data, save, nav, meetId, events, getAthletePR, checkQuali
                   </select>
                 )}
                 {me.entries.length>0&&(()=>{const mx=getMaxForEvent(me.eventId);const over=mx>0&&me.entries.length>mx;return <span style={{fontSize:10,padding:'2px 8px',borderRadius:10,fontWeight:700,background:over?C.dangerMuted:C.surface2,color:over?C.danger:C.textSecondary,border:over?`1px solid ${C.danger}`:'none'}}>{me.entries.length}{mx>0?`/${mx}`:''}{over?' ⚠':''}</span>;})()}
-                {meetTab==='entries' && (()=>{const existingRounds=new Set(meetEvents.filter(x=>x.eventId===me.eventId).map(x=>normalizeRound(x.round)));const missing=ROUND_LABELS.filter(r=>!existingRounds.has(r));if(!missing.length) return null;return <select defaultValue="" onChange={e=>{if(e.target.value){addRoundCard(me.eventId, e.target.value);e.target.value='';}}} style={{fontSize:10,fontWeight:600,padding:'2px 4px',borderRadius:10,border:`1px dashed ${C.textMuted}`,background:'transparent',color:C.textSecondary,cursor:'pointer'}}><option value="">+ Round…</option>{missing.map(r=><option key={r} value={r}>{r}</option>)}</select>;})()}
+                {meetTab==='entries' && (()=>{const existingRounds=new Set(meetEvents.filter(x=>x.eventId===me.eventId).map(x=>normalizeRound(x.round)));const missing=ROUND_LABELS.filter(r=>!existingRounds.has(r));if(!missing.length) return null;return <select key={`${me.eventId}-${existingRounds.size}`} value="" onChange={e=>{if(e.target.value){addRoundCard(me.eventId, e.target.value);}}} style={{fontSize:10,fontWeight:600,padding:'2px 4px',borderRadius:10,border:`1px dashed ${C.textMuted}`,background:'transparent',color:C.textSecondary,cursor:'pointer'}}><option value="">+ Round…</option>{missing.map(r=><option key={r} value={r}>{r}</option>)}</select>;})()}
                 {meetTab==='entries' && (()=>{const r=normalizeRound(me.round);if(r==='Open')return null;return <button style={{background:'none',border:'none',color:C.danger,cursor:'pointer',fontSize:11,padding:'2px 6px'}} onClick={()=>removeRoundCard(me.eventId, me.round)} title={`Remove ${r} card for this event`}>✕ {r}</button>;})()}
               </div>
               <div style={{display:'flex',gap:6}}>
@@ -5479,6 +5510,15 @@ function DailyPracticeView({ data, nav, date }) {
 }
 const emptyRow = () => ({ exercise:'', type:'', time:'', mileage:'', distance:'', reps:'', weight:'', effort:'' });
 const EXERCISE_TYPE_PRESETS = ['Easy Run','Tempo','Intervals','Hills','Sprint','Drills','Warm-Up','Cool-Down','Strides','Core','Strength','Plyometrics','Stretching','Mobility','Recovery','Cross-train'];
+const US_STATES = [
+  ['AL','Alabama'],['AK','Alaska'],['AZ','Arizona'],['AR','Arkansas'],['CA','California'],['CO','Colorado'],['CT','Connecticut'],['DE','Delaware'],
+  ['DC','District of Columbia'],['FL','Florida'],['GA','Georgia'],['HI','Hawaii'],['ID','Idaho'],['IL','Illinois'],['IN','Indiana'],['IA','Iowa'],
+  ['KS','Kansas'],['KY','Kentucky'],['LA','Louisiana'],['ME','Maine'],['MD','Maryland'],['MA','Massachusetts'],['MI','Michigan'],['MN','Minnesota'],
+  ['MS','Mississippi'],['MO','Missouri'],['MT','Montana'],['NE','Nebraska'],['NV','Nevada'],['NH','New Hampshire'],['NJ','New Jersey'],['NM','New Mexico'],
+  ['NY','New York'],['NC','North Carolina'],['ND','North Dakota'],['OH','Ohio'],['OK','Oklahoma'],['OR','Oregon'],['PA','Pennsylvania'],['RI','Rhode Island'],
+  ['SC','South Carolina'],['SD','South Dakota'],['TN','Tennessee'],['TX','Texas'],['UT','Utah'],['VT','Vermont'],['VA','Virginia'],['WA','Washington'],
+  ['WV','West Virginia'],['WI','Wisconsin'],['WY','Wyoming'],['PR','Puerto Rico']
+];
 const EFFORT_PRESETS = ['Easy','Moderate','Hard','Max','50%','60%','70%','75%','80%','85%','90%','95%','100%'];
 function ExerciseTable({ exercises, onChange, readOnly, library, hiddenTypes }) {
   const [focusCell, setFocusCell] = useState('');
@@ -5543,7 +5583,7 @@ function ExerciseTable({ exercises, onChange, readOnly, library, hiddenTypes }) 
   ) : null;
   const exTypesArr = (ex) => (ex && ex.type ? String(ex.type).split(',').map(s=>s.trim()).filter(Boolean) : []);
   const setRowTypes = (i, types) => { const c=[...exercises]; c[i]={...c[i], type: types.join(', ')}; onChange(c); };
-  const TypePicker = ({ i, row, compact }) => {
+  const renderTypePicker = (i, row, compact) => {
     const sel = exTypesArr(row);
     const open = typeOpenIdx === i;
     const toggle = (t) => { const next = sel.includes(t) ? sel.filter(x=>x!==t) : [...sel, t]; setRowTypes(i, next); };
@@ -5631,7 +5671,7 @@ function ExerciseTable({ exercises, onChange, readOnly, library, hiddenTypes }) 
                   <div key={col.key}>
                     <label style={{fontSize:10,fontWeight:600,color:C.textMuted,textTransform:'uppercase',display:'block',marginBottom:2}}>{col.label}</label>
                     {readOnly ? <div style={{fontSize:13,color:row[col.key]?C.text:C.textMuted,minHeight:20}}>{row[col.key]||'-'}</div> :
-                      col.key==='type' ? <TypePicker i={i} row={row} compact /> :
+                      col.key===`type` ? renderTypePicker(i, row, true) :
                       <input style={{...S.input,padding:'6px 8px',fontSize:13}} value={row[col.key]||''} placeholder={col.placeholder}
                         list={col.key==='effort'?effortListId:undefined}
                         onChange={e=>{const c=[...exercises];c[i]={...c[i],[col.key]:e.target.value};onChange(c);}} />}
@@ -5668,7 +5708,7 @@ function ExerciseTable({ exercises, onChange, readOnly, library, hiddenTypes }) 
               {EXERCISE_COLUMNS.map(col=>(
                 <td key={col.key} style={{...S.td,padding:'3px 4px',position:(col.key==='exercise'||col.key==='type')?'relative':undefined,overflow:col.key==='type'?'visible':undefined}}>
                   {readOnly ? <span style={{fontSize:13,color:row[col.key]?C.text:C.textMuted}}>{row[col.key]||'-'}</span> :
-                  col.key==='type' ? <TypePicker i={i} row={row} compact /> :
+                  col.key===`type` ? renderTypePicker(i, row, true) :
                   <input style={{...S.input,padding:'6px 8px',fontSize:13,border:`1px solid ${C.borderLight}`,background:C.surface}} value={row[col.key]||''} placeholder={col.placeholder}
                     list={col.key==='effort'?effortListId:undefined}
                     onChange={e=>{const c=[...exercises];c[i]={...c[i],[col.key]:e.target.value};onChange(c);}}
@@ -10199,6 +10239,10 @@ function SettingsPage({ data, save, team, updateTeam, user, signOut, nav }) {
         };
         const renameTemplate = (id, name) => saveTemplates(templates.map(t=>t.id===id?{...t,name}:t));
         const setDefaultTemplate = (id) => saveTemplates(templates.map(t=>({...t, isDefault:t.id===id})));
+        const setTrackDefault = (id, trackType) => {
+          const key = trackType === 'Indoor' ? 'isDefaultIndoor' : 'isDefaultOutdoor';
+          saveTemplates(templates.map(t=>({...t, [key]: t.id===id ? !t[key] : false})));
+        };
         const duplicateTemplate = (id) => {
           const src = templates.find(t=>t.id===id);
           if(!src) return;
@@ -10245,7 +10289,7 @@ function SettingsPage({ data, save, team, updateTeam, user, signOut, nav }) {
             <h2 style={{...S.h2,margin:0}}>Event Order Templates</h2>
             <button style={{...S.btn,...S.btnPrimary}} onClick={addTemplate}>+ New template</button>
           </div>
-          <p style={{fontSize:12,color:C.textMuted,marginBottom:12}}>Templates store an ordered list of <em>event name + gender</em>. Mark one as default — it seeds the order for every new meet. Templates are portable: if you ever delete and recreate an event, the order survives.</p>
+          <p style={{fontSize:12,color:C.textMuted,marginBottom:12}}>Templates store an ordered list of <em>event name + gender</em>. Mark a universal default, or tag a template as the Indoor / Outdoor default — new meets use the track-specific default when one exists, falling back to the universal one.</p>
           {templates.map(t=>(
             <div key={t.id} style={{...S.card,marginBottom:8,padding:'10px 12px'}}>
               <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
@@ -10254,6 +10298,8 @@ function SettingsPage({ data, save, team, updateTeam, user, signOut, nav }) {
                   ? <span style={{fontSize:10,fontWeight:700,padding:'3px 8px',borderRadius:8,background:C.successMuted,color:C.success,border:`1px solid ${C.success}`,textTransform:'uppercase',letterSpacing:'0.05em'}}>Default</span>
                   : <button style={{...S.btn,...S.btnSecondary,fontSize:11,padding:'4px 10px'}} onClick={()=>setDefaultTemplate(t.id)}>Set default</button>
                 }
+                <button style={{...S.btn,fontSize:11,padding:'4px 10px',background:t.isDefaultIndoor?C.accent:'transparent',color:t.isDefaultIndoor?'#fff':C.accent,border:`1px solid ${C.accent}`}} onClick={()=>setTrackDefault(t.id,'Indoor')} title="Default for Indoor meets">{t.isDefaultIndoor?'✓ Indoor default':'Set Indoor default'}</button>
+                <button style={{...S.btn,fontSize:11,padding:'4px 10px',background:t.isDefaultOutdoor?C.accent:'transparent',color:t.isDefaultOutdoor?'#fff':C.accent,border:`1px solid ${C.accent}`}} onClick={()=>setTrackDefault(t.id,'Outdoor')} title="Default for Outdoor meets">{t.isDefaultOutdoor?'✓ Outdoor default':'Set Outdoor default'}</button>
                 <span style={{fontSize:11,color:C.textMuted}}>{(t.entries||[]).length} entries</span>
                 <button style={{...S.btn,...S.btnPrimary,fontSize:11,padding:'4px 10px'}} onClick={()=>setEditTemplateId(t.id)}>{editTemplateId===t.id?'Editing…':'Edit order'}</button>
                 <button style={{...S.btn,...S.btnSecondary,fontSize:11,padding:'4px 10px'}} onClick={()=>duplicateTemplate(t.id)}>Duplicate</button>
